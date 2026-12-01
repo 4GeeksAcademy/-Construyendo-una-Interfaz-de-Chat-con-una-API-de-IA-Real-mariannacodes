@@ -1,135 +1,44 @@
 'use client'
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-
-type Role = 'user' | 'assistant'
-
-interface Message {
-  id: string
-  role: Role
-  content: string
-}
-
-interface UsageStats {
-  promptTokens: number
-  completionTokens: number
-  lastResponseSeconds: number | null
-}
-
-const MODEL_NAME = 'gpt-4o-mini'
-
-const INITIAL_MESSAGES: Message[] = [
-  {
-    id: 'm1',
-    role: 'user',
-    content: '¿Qué es un token en un modelo de lenguaje?',
-  },
-  {
-    id: 'm2',
-    role: 'assistant',
-    content:
-      'Un token es un fragmento de texto (una palabra, parte de una palabra o un signo) que el modelo procesa. En español, 100 tokens equivalen aproximadamente a 75 palabras.',
-  },
-]
-
-const INITIAL_USAGE: UsageStats = {
-  promptTokens: 42,
-  completionTokens: 58,
-  lastResponseSeconds: 1.24,
-}
-
-const SAMPLE_REPLIES = [
-  '¡Buena pregunta! Esta es una respuesta de ejemplo generada sin llamar a ninguna API. Aquí verías la contestación real del modelo.',
-  'Estoy funcionando en modo demostración 🧪. Mis respuestas son estáticas, pero la interfaz se comporta como un chat real.',
-  'Interesante. Si conectaras una API real, este mensaje vendría del modelo y las estadísticas de la barra lateral se actualizarían con datos reales.',
-]
-
-const estimateTokens = (text: string) => Math.max(1, Math.ceil(text.length / 4))
+import { useChat } from '@/hooks/useChat'
 
 export default function ChatInterface() {
-  const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES)
-  const [input, setInput] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [usage, setUsage] = useState<UsageStats>(INITIAL_USAGE)
+  const { messages, input, isLoading, error, usage, lastMetrics, setInput, setError, sendMessage, clearConversation } = useChat()
   const [isStatsOpen, setIsStatsOpen] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
-  const replyIndex = useRef(0)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, isLoading])
 
   const canSend = input.trim().length > 0 && !isLoading
-  const totalTokens = usage.promptTokens + usage.completionTokens
-  const tokensPerSecond =
-    usage.lastResponseSeconds && usage.lastResponseSeconds > 0
-      ? (usage.completionTokens / usage.lastResponseSeconds).toFixed(1)
-      : '—'
-
-  function sendMessage() {
-    const text = input.trim()
-    if (!text || isLoading) return
-
-    setError(null)
-    setInput('')
-    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: text }])
-    setIsLoading(true)
-
-    const startedAt = performance.now()
-    const delay = 900 + Math.random() * 900
-
-    window.setTimeout(() => {
-      const elapsed = (performance.now() - startedAt) / 1000
-      setIsLoading(false)
-
-      if (/error/i.test(text)) {
-        setError('Error 429: Has superado el límite de solicitudes. Inténtalo de nuevo en unos segundos.')
-        return
-      }
-
-      const reply = SAMPLE_REPLIES[replyIndex.current % SAMPLE_REPLIES.length]
-      replyIndex.current += 1
-
-      setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'assistant', content: reply }])
-      setUsage((prev) => ({
-        promptTokens: prev.promptTokens + estimateTokens(text),
-        completionTokens: prev.completionTokens + estimateTokens(reply),
-        lastResponseSeconds: elapsed,
-      }))
-    }, delay)
-  }
+  const totalTokens = usage.totalTokens
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    sendMessage()
+    void sendMessage()
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      sendMessage()
+      void sendMessage()
     }
-  }
-
-  function clearConversation() {
-    setMessages([])
-    setError(null)
-    setUsage({ promptTokens: 0, completionTokens: 0, lastResponseSeconds: null })
   }
 
   const statCards = [
     { label: 'Tokens de prompt', value: usage.promptTokens.toLocaleString('es-ES'), icon: '📝' },
     { label: 'Tokens de completado', value: usage.completionTokens.toLocaleString('es-ES'), icon: '✍️' },
     { label: 'Total de tokens', value: totalTokens.toLocaleString('es-ES'), icon: '🧮' },
-    { label: 'Modelo', value: MODEL_NAME, icon: '🧠' },
+    { label: 'Modelo', value: lastMetrics?.model ?? '—', icon: '🧠' },
     {
       label: 'Última respuesta (s)',
-      value: usage.lastResponseSeconds !== null ? usage.lastResponseSeconds.toFixed(2) : '—',
+      value: lastMetrics ? lastMetrics.responseTimeSeconds.toFixed(2) : '—',
       icon: '⏱️',
     },
-    { label: 'Velocidad (tokens/s)', value: tokensPerSecond, icon: '⚡' },
+    { label: 'Velocidad (tokens/s)', value: lastMetrics ? lastMetrics.tokensPerSecond.toFixed(1) : '—', icon: '⚡' },
   ]
 
   return (
@@ -140,12 +49,14 @@ export default function ChatInterface() {
             Habla con la Máquina <span aria-hidden="true">🤖</span>
           </h1>
           <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-medium text-blue-700">
-            {MODEL_NAME}
+            {lastMetrics?.model ?? '—'}
           </span>
         </div>
         <button
           type="button"
-          onClick={clearConversation}
+          onClick={() => {
+            if (messages.length === 0 || window.confirm('¿Borrar toda la conversación?')) clearConversation()
+          }}
           disabled={messages.length === 0 && !error}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -206,8 +117,7 @@ export default function ChatInterface() {
                   </span>
                   <h2 className="text-xl font-semibold">¡Bienvenido!</h2>
                   <p className="max-w-sm text-pretty leading-relaxed text-slate-500">
-                    Escribe tu primera pregunta abajo para empezar a hablar con la máquina. Prueba a escribir
-                    &quot;error&quot; para ver cómo se muestra un fallo de la API.
+                    Escribe tu primera pregunta abajo para empezar a hablar con la máquina.
                   </p>
                 </div>
               ) : (
